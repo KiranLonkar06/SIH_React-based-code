@@ -1,8 +1,8 @@
-import { FormEvent, useEffect } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
 import { useAuth } from '../lib/auth';
-
+import { useMemo } from 'react';
 const challengeCards = [
   {
     title: 'Budgets',
@@ -184,6 +184,119 @@ const solutionCards = [
 ];
 
 export default function Home() {
+    // ===== dynamic metrics (fetch from backend) =====
+  const [metrics, setMetrics] = useState<{ accuracy?: string; efficiency?: number } | null>(null);
+  // at top of component
+const [forecast, setForecast] = useState<Record<string, any> | null>(null);
+const [forecastLoading, setForecastLoading] = useState(false);
+const [forecastError, setForecastError] = useState<string | null>(null);
+
+// helper to prettify keys
+const pretty = (k: string) =>
+  k.replace(/_/g, ' ').replace(/\s*\(.+?\)/, '').replace(/\b([a-z])/g, (_, ch) => ch.toUpperCase());
+
+// load forecast from backend: build body from your input fields or example values
+const loadForecast = async (inputBody?: Record<string, any>) => {
+  setForecastLoading(true);
+  setForecastError(null);
+  try {
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:8000';
+    const body = inputBody ?? {
+      project_name: 'Demo',
+      project_category: 'Transmission',
+      project_type: 'Tower',
+      budget_crores: 5,
+      region: 'South',
+      state: 'Karnataka',
+      terrain: 'Plain',
+      start_date: '2025-12-03',
+      end_date: '2027-05-02',
+      line_length_km: 12,
+      distance_from_storage_km: 10
+    };
+    const res = await fetch(`${apiBase}/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) throw new Error(`API error ${res.status}`);
+    const data = await res.json();
+    setForecast(data);
+  } catch (err: any) {
+    console.error(err);
+    setForecastError(err.message || 'Failed to load forecast');
+  } finally {
+    setForecastLoading(false);
+  }
+};
+ // add at top with other imports
+
+// ... inside component function, replace getMaterialsFromForecast + materialRows + grandTotal with:
+
+// --- safe helper to get material rows from current forecast ---
+const getMaterialsFromForecast = () => {
+  // `forecast` is the state object holding the latest forecast.
+  // If it doesn't exist or materials is not an array, return empty array.
+  if (!forecast || !Array.isArray(forecast.materials)) return [];
+
+  // Normalize each material row so we always have a numeric `total`
+  return forecast.materials.map((m: any) => {
+    // robust numeric parsing with fallback to 0
+    const qty = Number(m?.quantity ?? m?.qty ?? m?.value ?? 0) || 0;
+    const unitCost = Number(m?.unitCost ?? m?.unit_cost ?? m?.price ?? m?.unitPrice ?? 0) || 0;
+
+    // prefer explicit total if provided (and numeric), else calculate qty * unitCost
+    // guard against NaN with `|| 0`
+    const explicitTotal = Number(m?.total ?? m?.totalCost ?? m?.total_cost ?? NaN);
+    const computedTotal = qty * unitCost;
+    const total = (!Number.isNaN(explicitTotal) ? explicitTotal : (!Number.isNaN(computedTotal) ? computedTotal : 0));
+
+    return {
+      ...m,
+      qty,
+      unitCost,
+      total
+    };
+  });
+};
+
+// memoize so we don't recompute on every render unnecessarily
+const materialRows = useMemo(() => getMaterialsFromForecast(), [forecast]);
+
+// grand total safely computed (materialRows is guaranteed to be an array)
+const grandTotal = useMemo(() => {
+  return materialRows.reduce((s: number, r: any) => s + (Number(r.total) || 0), 0);
+}, [materialRows]);
+ const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+
+  const fetchMetrics = async () => {
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:8000';
+    setMetricsLoading(true);
+    setMetricsError(null);
+    try {
+      const res = await fetch(`${apiBase}/metrics`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // expected response shape: { accuracy: "98%", efficiency: 24.5 } (adjust if your backend differs)
+      setMetrics({
+        accuracy: data.accuracy ?? undefined,
+        efficiency: typeof data.efficiency === 'number' ? data.efficiency : undefined,
+      });
+    } catch (err: any) {
+      console.error('Failed to load metrics', err);
+      setMetricsError('Unable to load metrics');
+    } finally {
+      setMetricsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    // load once on mount (only in browser)
+    if (typeof window !== 'undefined') fetchMetrics();
+  }, []);
+  // ================================================
+
   const router = useRouter();
   const { user, loading } = useAuth();
 
@@ -301,102 +414,123 @@ export default function Home() {
             />
             <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl filter mix-blend-screen animate-pulse" />
             <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-teal-500/10 rounded-full blur-3xl filter mix-blend-screen" />
+          <div className="container mx-auto px-6 grid lg:grid-cols-2 gap-12 items-center relative z-10 pt-20 lg:pt-0">
+            <div className="text-center lg:text-left">
+              <div className="inline-flex items-center px-3 py-1 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-300 text-xs font-medium mb-6">
+                <span className="flex h-2 w-2 rounded-full bg-blue-400 mr-2 animate-pulse" />
+                Next-Gen AI Forecasting
+              </div>
+              <h1 className="text-3xl md:text-4xl lg:text-5xl font-extrabold text-white mb-6 leading-tight tracking-tight">
+                Optimize Material Demand with <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-teal-400">Intelligent AI</span>
+              </h1>
+              <p className="text-base text-slate-300 max-w-xl mx-auto lg:mx-0 mb-8 leading-relaxed">
+                Eliminate shortages and reduce overstocking. Our predictive platform analyzes historical data to forecast procurement needs for POWERGRID projects across India.
+              </p>
 
-            <div className="container mx-auto px-6 grid lg:grid-cols-2 gap-12 items-center relative z-10 pt-20 lg:pt-0">
-              <div className="text-center lg:text-left">
-                <div className="inline-flex items-center px-3 py-1 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-300 text-xs font-medium mb-6">
-                  <span className="flex h-2 w-2 rounded-full bg-blue-400 mr-2 animate-pulse" />
-                  Next-Gen AI Forecasting
-                </div>
-                <h1 className="text-3xl md:text-4xl lg:text-5xl font-extrabold text-white mb-6 leading-tight tracking-tight">
-                  Optimize Material Demand with <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-teal-400">Intelligent AI</span>
-                </h1>
-                <p className="text-base text-slate-300 max-w-xl mx-auto lg:mx-0 mb-8 leading-relaxed">
-                  Eliminate shortages and reduce overstocking. Our predictive platform analyzes historical data to forecast procurement needs for POWERGRID projects across India.
-                </p>
-                <div className="flex flex-col sm:flex-row justify-center lg:justify-start gap-4">
-                  <button
-                    id="get-started-btn"
-                    type="button"
-                    onClick={handleSignIn}
-                    className="bg-blue-600 text-white py-3.5 px-8 rounded-full font-semibold hover:bg-blue-500 transition-all shadow-lg hover:shadow-xl transform hover:-translate-y-1"
-                  >
-                    Get Started
-                  </button>
-                  <button
-                    id="learn-more-btn"
-                    type="button"
-                    onClick={handleLearnMore}
-                    className="bg-slate-800/50 text-white backdrop-blur-sm border border-white/10 py-3.5 px-8 rounded-full font-semibold hover:bg-white/10 transition-all hover:border-white/30"
-                  >
-                    Learn More
-                  </button>
-                </div>
-                <div className="mt-10 pt-8 border-t border-white/5 flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-6 text-slate-400 text-sm">
-                  <div className="flex items-center gap-2">
-                    <svg className="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                    <span>98% Forecast Accuracy</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <svg className="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                    <span>Real-time Analytics</span>
-                  </div>
-                </div>
+              <div className="flex flex-col sm:flex-row justify-center lg:justify-start gap-4">
+                <button
+                  id="get-started-btn"
+                  type="button"
+                  onClick={handleSignIn}
+                  className="bg-blue-600 text-white py-3.5 px-8 rounded-full font-semibold hover:bg-blue-500 transition-all shadow-lg hover:shadow-xl transform hover:-translate-y-1"
+                >
+                  Get Started
+                </button>
+                <button
+                  id="learn-more-btn"
+                  type="button"
+                  onClick={handleLearnMore}
+                  className="bg-slate-800/50 text-white backdrop-blur-sm border border-white/10 py-3.5 px-8 rounded-full font-semibold hover:bg-white/10 transition-all hover:border-white/30"
+                >
+                  Learn More
+                </button>
               </div>
 
-              <div className="relative animate-float hidden lg:block">
-                <svg viewBox="0 0 600 450" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-auto drop-shadow-2xl">
-                  <defs>
-                    <linearGradient id="cardGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="rgba(30, 41, 59, 0.8)" />
-                      <stop offset="100%" stopColor="rgba(15, 23, 42, 0.9)" />
-                    </linearGradient>
-                    <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.5" />
-                      <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0" />
-                    </linearGradient>
-                    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-                      <feGaussianBlur stdDeviation="4" result="coloredBlur" />
-                      <feMerge>
-                        <feMergeNode in="coloredBlur" />
-                        <feMergeNode in="SourceGraphic" />
-                      </feMerge>
-                    </filter>
-                  </defs>
-                  <rect x="50" y="50" width="500" height="320" rx="16" fill="url(#cardGradient)" stroke="rgba(255,255,255,0.1)" strokeWidth="1" className="glass-panel" />
-                  <circle cx="80" cy="80" r="4" fill="#ef4444" opacity="0.8" />
-                  <circle cx="96" cy="80" r="4" fill="#f59e0b" opacity="0.8" />
-                  <circle cx="112" cy="80" r="4" fill="#22c55e" opacity="0.8" />
-                  <rect x="75" y="110" width="80" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
-                  <rect x="75" y="135" width="60" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
-                  <rect x="75" y="155" width="50" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
-                  <rect x="75" y="175" width="65" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
-                  <line x1="180" y1="110" x2="180" y2="330" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
-                  <line x1="210" y1="300" x2="520" y2="300" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
-                  <line x1="210" y1="250" x2="520" y2="250" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
-                  <line x1="210" y1="200" x2="520" y2="200" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
-                  <path d="M210 280 Q 260 270, 310 220 T 410 200 T 520 160 V 300 H 210 Z" fill="url(#chartGradient)" opacity="0.3" />
-                  <path d="M210 280 Q 260 270, 310 220 T 410 200 T 520 160" stroke="#2dd4bf" strokeWidth="3" fill="none" strokeLinecap="round" filter="url(#glow)" />
-                  <circle cx="310" cy="220" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
-                  <circle cx="410" cy="200" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
-                  <circle cx="520" cy="160" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
-                  <g transform="translate(420, 90)">
-                    <rect width="140" height="60" rx="8" fill="rgba(30, 41, 59, 0.9)" stroke="rgba(45, 212, 191, 0.3)" strokeWidth="1" className="glass-panel" />
-                    <circle cx="30" cy="30" r="12" fill="rgba(45, 212, 191, 0.2)" />
-                    <path d="M24 30 L28 34 L36 26" stroke="#2dd4bf" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    <text x="50" y="25" fill="#94a3b8" fontSize="10" fontFamily="sans-serif">Efficiency</text>
-                    <text x="50" y="42" fill="white" fontSize="14" fontFamily="sans-serif" fontWeight="bold">+24.5%</text>
-                  </g>
-                  <g transform="translate(20, 280)">
-                    <rect width="130" height="50" rx="8" fill="rgba(30, 41, 59, 0.9)" stroke="rgba(255,255,255,0.1)" strokeWidth="1" className="glass-panel" />
-                    <circle cx="25" cy="25" r="8" fill="#3b82f6" />
-                    <rect x="45" y="18" width="60" height="6" rx="3" fill="rgba(255,255,255,0.8)" />
-                    <rect x="45" y="30" width="40" height="4" rx="2" fill="rgba(255,255,255,0.3)" />
-                  </g>
-                </svg>
+              <div className="mt-10 pt-8 border-t border-white/5 flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-6 text-slate-400 text-sm">
+                <div className="flex items-center gap-2">
+                  <svg className="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span>
+                    {metricsLoading ? 'Loading accuracy...' : metrics?.accuracy ?? '98% Forecast Accuracy'}
+                  </span>
+                </div>
+
+                {metricsError && (
+                  <div className="mt-2 text-sm text-red-400">
+                    {metricsError}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <svg className="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                  <span>Real-time Analytics</span>
+                </div>
               </div>
             </div>
+
+            <div className="relative animate-float hidden lg:block">
+              <svg viewBox="0 0 600 450" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-auto drop-shadow-2xl">
+                <defs>
+                  <linearGradient id="cardGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="rgba(30, 41, 59, 0.8)" />
+                    <stop offset="100%" stopColor="rgba(15, 23, 42, 0.9)" />
+                  </linearGradient>
+                  <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.5" />
+                    <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0" />
+                  </linearGradient>
+                  <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+                    <feGaussianBlur stdDeviation="4" result="coloredBlur" />
+                    <feMerge>
+                      <feMergeNode in="coloredBlur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+
+                {/* chart card */}
+                <rect x="50" y="50" width="500" height="320" rx="16" fill="url(#cardGradient)" stroke="rgba(255,255,255,0.1)" strokeWidth="1" className="glass-panel" />
+                <circle cx="80" cy="80" r="4" fill="#ef4444" opacity="0.8" />
+                <circle cx="96" cy="80" r="4" fill="#f59e0b" opacity="0.8" />
+                <circle cx="112" cy="80" r="4" fill="#22c55e" opacity="0.8" />
+                <rect x="75" y="110" width="80" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
+                <rect x="75" y="135" width="60" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
+                <rect x="75" y="155" width="50" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
+                <rect x="75" y="175" width="65" height="6" rx="3" fill="rgba(255,255,255,0.05)" />
+                <line x1="180" y1="110" x2="180" y2="330" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+                <line x1="210" y1="300" x2="520" y2="300" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+                <line x1="210" y1="250" x2="520" y2="250" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+                <line x1="210" y1="200" x2="520" y2="200" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+                <path d="M210 280 Q 260 270, 310 220 T 410 200 T 520 160 V 300 H 210 Z" fill="url(#chartGradient)" opacity="0.3" />
+                <path d="M210 280 Q 260 270, 310 220 T 410 200 T 520 160" stroke="#2dd4bf" strokeWidth="3" fill="none" strokeLinecap="round" filter="url(#glow)" />
+                <circle cx="310" cy="220" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
+                <circle cx="410" cy="200" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
+                <circle cx="520" cy="160" r="4" fill="#1e293b" stroke="#2dd4bf" strokeWidth="2" />
+
+                <g transform="translate(420, 90)">
+                  <rect width="140" height="60" rx="8" fill="rgba(30, 41, 59, 0.9)" stroke="rgba(45, 212, 191, 0.3)" strokeWidth="1" className="glass-panel" />
+                  <circle cx="30" cy="30" r="12" fill="rgba(45, 212, 191, 0.2)" />
+                  <path d="M24 30 L28 34 L36 26" stroke="#2dd4bf" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  <text x="50" y="25" fill="#94a3b8" fontSize="10" fontFamily="sans-serif">Efficiency</text>
+                  <text x="50" y="42" fontSize="14" fontFamily="sans-serif" fill="white" fontWeight="bold">
+                    {metricsLoading ? '...' : (typeof metrics?.efficiency === 'number' ? `+${metrics.efficiency}%` : '+24.5%')}
+                  </text>
+                </g>
+
+                <g transform="translate(20, 280)">
+                  <rect width="130" height="50" rx="8" fill="rgba(30, 41, 59, 0.9)" stroke="rgba(255,255,255,0.1)" strokeWidth="1" className="glass-panel" />
+                  <circle cx="25" cy="25" r="8" fill="#3b82f6" />
+                  <rect x="45" y="18" width="60" height="6" rx="3" fill="rgba(255,255,255,0.8)" />
+                  <rect x="45" y="30" width="40" height="4" rx="2" fill="rgba(255,255,255,0.3)" />
+                </g>
+              </svg>
+            </div>
+          </div>
           </section>
+
 
           <section id="challenges" className="py-32 bg-cream relative overflow-hidden">
             <div className="container mx-auto px-6">

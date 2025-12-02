@@ -191,7 +191,7 @@ class API {
 
   private async tryBackendForecast(formData: any) {
     const baseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
-    const endpoint = `${baseUrl}/api/forecast`;
+    const endpoint = `${baseUrl}/predict`;;
 
     try {
       const response = await fetch(endpoint, {
@@ -233,27 +233,41 @@ class API {
   }
 
   private mapBackendForecastResponse(apiResponse: any, formData: any) {
-    const materials = (apiResponse.outputs || []).map((output: any, index: number) => {
-      const label = output?.label || `Output ${index + 1}`;
-      const unitCost = DEFAULT_UNIT_COSTS[label] || 50000 * (index + 1);
-      const quantity = Number(output?.value || 0);
-      return {
-        materialId: `ML-${index + 1}`,
-        name: label,
-        quantity: Number(quantity.toFixed(2)),
-        unit: output?.unit || 'Units',
-        unitCost,
-        totalCost: unitCost * quantity,
-      };
-    });
+  // Helper: friendly name from key
+  const prettyName = (key: string) =>
+    key
+      .replace(/_/g, ' ')
+      .replace(/\s+\(.+?\)/g, '')
+      .replace(/\b(km|m|kg|liters|units|qty|bags)\b/gi, (s) => s.toUpperCase())
+      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
 
-    const subtotal = materials.reduce((sum: number, m: CostedMaterial) => sum + m.totalCost, 0);
-    const taxes = subtotal * 0.18;
+  // If backend already returns nice `materials` array, just normalize it
+  if (Array.isArray(apiResponse.materials) && apiResponse.materials.length > 0) {
+    const materials = apiResponse.materials.map((m: any, i: number) => {
+  const qty = Number(m.quantity ?? m.qty ?? m.value ?? 0);
+  const unitCost = Number(m.unitCost ?? m.unit_cost ?? m.price ?? m.unitPrice ?? 0);
+const totalCost = Number(
+  m.totalCost ??
+  m.total_cost ??
+  (qty * unitCost)
+);  return {
+    materialId: m.materialId ?? m.id ?? `ML-${i + 1}`,
+    name: m.name ?? prettyName(m.materialId ?? m.id ?? `Material ${i+1}`),
+    quantity: Number(qty),
+    unit: m.unit ?? m.u ?? 'Units',
+    unitCost: Number(unitCost),
+    totalCost: Number(totalCost),
+  };
+});
+
+
+    const subtotal = materials.reduce((s: number, x: any) => s + (x.totalCost || 0), 0);
+    const taxes = Math.round(subtotal * 0.18);
     const total = subtotal + taxes;
-    const forecastId = apiResponse?.forecast_id || `FC${String(forecastsData.length + 1).padStart(3, '0')}`;
-    const projectId = formData.projectId || `PRJ${String(projectsData.length + 1).padStart(3, '0')}`;
 
-    this.recordForecastHistory(forecastId, projectId, materials);
+    const forecastId = apiResponse.forecast_id ?? `FC${String(forecastsData.length + 1).padStart(3, '0')}`;
+
+    this.recordForecastHistory(forecastId, formData.projectId ?? `PRJ${String(projectsData.length + 1).padStart(3,'0')}`, materials);
 
     return {
       forecastId,
@@ -271,10 +285,88 @@ class API {
       subtotal,
       taxes,
       total,
-      confidence: apiResponse?.model_ready ? 94 : 80,
-      generatedDate: apiResponse?.generated_at ? new Date(apiResponse.generated_at).toLocaleDateString() : new Date().toLocaleDateString(),
+      confidence: apiResponse.confidence ?? apiResponse.model_ready ? 94 : 80,
+      generatedDate: apiResponse.generated_at ? new Date(apiResponse.generated_at).toLocaleDateString() : new Date().toLocaleDateString(),
     };
   }
+
+  // --- Otherwise handle flat object response: pair keys and keys with _price suffix ---
+  // Find numeric keys (excluding metadata)
+  const flat = apiResponse || {};
+  const numericKeys = Object.keys(flat).filter(k => {
+    const v = flat[k];
+    // ignore nested objects/strings/ids/metadata
+    if (k.match(/forecast|id|meta|generated_at|generated|model|confidence|region|project/i)) return false;
+    return typeof v === 'number' && !k.endsWith('_price');
+  });
+
+  // Build materials by pairing key with key_price
+  const materials: any[] = numericKeys.map((key, idx) => {
+    const qty = Number(flat[key] ?? 0);
+    const priceKey = `${key}_price`;
+    const unitCost = Number(flat[priceKey] ?? 0);
+    const name = prettyName(key);
+    const unitGuess = key.match(/km|m|meters|liters|kg|qty|units|bags/i) ? 
+                      (key.match(/km|m|meters/i) ? 'm' : key.match(/liters/i) ? 'liters' : key.match(/kg/i) ? 'kg' : 'Units')
+                      : 'Units';
+    const totalCost = qty * unitCost;
+    return {
+      materialId: `ML-${idx + 1}`,
+      name,
+      quantity: qty,
+      unit: unitGuess,
+      unitCost,
+      totalCost,
+    };
+  });
+
+  // If nothing found fall back to some default heuristic (use existing fallback)
+  if (!materials.length) {
+    // fallback: try to read `outputs` (old format)
+    const outputs = apiResponse.outputs || apiResponse.predictions || [];
+    outputs.forEach((output: any, index: number) => {
+      const label = output?.label ?? `Output ${index+1}`;
+      const qty = Number(output?.value ?? 0);
+      const unitCost = DEFAULT_UNIT_COSTS[label] ?? 50000 * (index + 1);
+      materials.push({
+        materialId: `ML-${index+1}`,
+        name: label,
+        quantity: qty,
+        unit: output?.unit || 'Units',
+        unitCost,
+        totalCost: qty * unitCost
+      });
+    });
+  }
+
+  const subtotal = materials.reduce((s: number, m: any) => s + (m.totalCost || 0), 0);
+  const taxes = Math.round(subtotal * 0.18);
+  const total = subtotal + taxes;
+  const forecastId = apiResponse?.forecast_id ?? `FC${String(forecastsData.length + 1).padStart(3, '0')}`;
+  const projectId = formData.projectId || `PRJ${String(projectsData.length + 1).padStart(3, '0')}`;
+
+  this.recordForecastHistory(forecastId, projectId, materials);
+
+  return {
+    forecastId,
+    projectName: formData.projectName,
+    region: formData.region,
+    location: formData.location,
+    projectType: formData.projectType,
+    towerType: formData.towerType,
+    substationType: formData.substationType,
+    budget: formData.budget,
+    startDate: formData.startDate,
+    endDate: formData.endDate,
+    lineLength: formData.lineLength,
+    materials,
+    subtotal,
+    taxes,
+    total,
+    confidence: apiResponse?.confidence ?? 94,
+    generatedDate: apiResponse?.generated_at ? new Date(apiResponse.generated_at).toLocaleDateString() : new Date().toLocaleDateString(),
+  };
+}
 
   private generateForecastFallback(formData: any) {
     const projectId = formData.projectId || `PRJ${String(projectsData.length + 1).padStart(3, '0')}`;
